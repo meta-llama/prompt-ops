@@ -8,7 +8,7 @@ icon: code
 
 # Intermediate Guide: Facility YAML Configuration
 
-> **Note:** If you're new to prompt-ops, start with the [Quick Start Guide](../basic/README.md) before exploring these advanced options.
+> **Note:** If you're new to prompt-ops, start with the [Quick Start Guide](../basic/readme.md) before exploring these advanced options.
 
 ## Overview
 
