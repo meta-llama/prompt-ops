@@ -77,7 +77,7 @@ You can use the built-in metric, if your metric follows the following metric for
 | **StandardJSONMetric** | Structured evaluation | JSON objects | For comparing specific fields in structured JSON responses |
 
 
-See our [detailed metric selection guide](metric_selection_guide.md) for more information. For common evaluation needs, use a built-in metric with custom configuration:
+See our [detailed metric selection guide](../metric_selection_guide.md) for more information. For common evaluation needs, use a built-in metric with custom configuration:
 
 ```yaml
 metric:
