@@ -16,6 +16,7 @@ This guide helps you choose the right evaluation metric for your use case or det
 |-------------|----------|-----------------|-------------|
 | **ExactMatchMetric** | Simple string matching | Plain text strings | When you need exact string matching between prediction and ground truth |
 | **StandardJSONMetric** | Structured JSON evaluation | JSON objects or strings | When evaluating structured JSON responses with specific fields to compare |
+| **LLMJudgeMetric** | Open-ended generation | Free text | When there is no single correct answer (summaries, writing, assistants) and you want an LLM to score responses against a rubric, with or without a reference answer |
 | **Custom Metric** | Specialized evaluation needs | Any custom format | When existing metrics don't meet your evaluation needs |
 
 ## When to Create a Custom Metric
@@ -105,6 +106,28 @@ metric:
       urgency: 0.2
     evaluation_mode: "selected_fields_comparison"
 ```
+
+### LLMJudgeMetric Configuration
+
+`LLMJudgeMetric` asks a judge LLM to score each response against a rubric. The judge sees the task input and the response. If the dataset has a reference answer, the judge also sees it as guidance, so this metric works with or without ground truth.
+
+```yaml
+metric:
+  type: "llm_judge"
+  # Optional: what a good response looks like. Defaults to a general rubric
+  # covering correctness, relevance, instruction following and clarity.
+  criteria: "The summary is faithful to the source text and under 50 words."
+  # Optional: judge model. Defaults to the task model.
+  model: "openrouter/meta-llama/llama-3.3-70b-instruct"
+  use_reference: true        # show the reference answer when the dataset has one
+  score_range: [1, 10]       # scale the judge scores on
+  normalize_to: [0, 1]       # range of the returned score
+  use_chain_of_thought: true # let the judge reason before scoring
+```
+
+Other options: `input_fields` (dataset input fields shown to the judge, default: all inputs), `output_field` (prediction field to judge, default `answer`) and `reference_field` (default `answer`).
+
+LLM judges cost a model call per evaluation and can be inconsistent. Use a strong judge model and a specific rubric for the most reliable scores.
 
 ### FacilityMetric Configuration
 
