@@ -374,6 +374,211 @@ and {self.score_range[1]} means identical in meaning.
             return self.normalize_to[0]
 
 
+DEFAULT_JUDGE_CRITERIA = """Judge how well the response accomplishes the task described in the task input. Consider:
+- Correctness: the response is factually accurate and free of errors.
+- Relevance and completeness: it addresses everything the task asks for, without unnecessary content.
+- Instruction following: it respects any format, length, or style requirements in the task input.
+- Clarity: it is well organized and easy to understand.
+If a reference answer is provided, use it as guidance for what a good response contains, but do not penalize correct responses that are worded differently."""
+
+
+class _LLMJudgeSignature(dspy.Signature):
+    """You are an impartial evaluator. Score the response to the task using the evaluation criteria. Do not answer the task yourself and do not suggest improvements; only assess the given response."""
+
+    task_input: str = dspy.InputField(desc="The input given to the model")
+    response: str = dspy.InputField(desc="The model response to evaluate")
+    criteria: str = dspy.InputField(desc="Evaluation criteria and scoring scale")
+    score: str = dspy.OutputField(desc="A single number on the scoring scale")
+
+
+class _LLMJudgeWithReferenceSignature(dspy.Signature):
+    """You are an impartial evaluator. Score the response to the task using the evaluation criteria and the reference answer. Do not answer the task yourself and do not suggest improvements; only assess the given response."""
+
+    task_input: str = dspy.InputField(desc="The input given to the model")
+    response: str = dspy.InputField(desc="The model response to evaluate")
+    reference: str = dspy.InputField(desc="A reference answer for the task")
+    criteria: str = dspy.InputField(desc="Evaluation criteria and scoring scale")
+    score: str = dspy.OutputField(desc="A single number on the scoring scale")
+
+
+class LLMJudgeMetric(MetricBase):
+    """
+    LLM-as-a-judge metric that scores a response against a rubric.
+
+    Unlike ``DSPyMetricAdapter`` with the ``similarity`` signature, this metric
+    does not require a ground-truth answer. The judge sees the task input and the
+    model response, and scores them against configurable criteria. When the gold
+    example contains a reference answer, it is passed to the judge as guidance.
+    This makes the metric usable for open-ended tasks (summarization, writing,
+    assistants) where no single correct answer exists.
+
+    Args:
+        model: Judge model. A DSPy LM, a ``ModelAdapter``, or a LiteLLM model
+            name such as ``"openai/gpt-4o-mini"``. If omitted, the LM configured
+            globally with ``dspy.configure`` is used.
+        criteria: Rubric describing what a good response looks like. Defaults to
+            a general rubric covering correctness, relevance, instruction
+            following and clarity.
+        input_fields: Fields of the gold example shown to the judge as the task
+            input. Defaults to the example's input keys, or ``question``.
+        output_field: Field of the prediction holding the response.
+        reference_field: Field of the gold example holding a reference answer.
+        use_reference: Whether to show the reference answer when one exists.
+        score_range: Scale the judge scores on, as ``(min, max)``.
+        normalize_to: Range the returned score is normalized to.
+        use_chain_of_thought: Ask the judge to reason before scoring.
+
+    Example config::
+
+        metric:
+          type: llm_judge
+          criteria: "The summary is faithful to the text and under 50 words."
+          use_reference: false
+    """
+
+    def __init__(
+        self,
+        model: Any = None,
+        criteria: Optional[str] = None,
+        input_fields: Optional[Union[str, List[str]]] = None,
+        output_field: str = "answer",
+        reference_field: str = "answer",
+        use_reference: bool = True,
+        score_range: Union[tuple, list] = (1, 10),
+        normalize_to: Union[tuple, list] = (0, 1),
+        use_chain_of_thought: bool = True,
+    ):
+        super().__init__()
+        if isinstance(model, ModelAdapter):
+            if not hasattr(model, "_model"):
+                raise ValueError(
+                    "Model adapter does not have an accessible underlying model"
+                )
+            model = model._model
+        elif isinstance(model, str):
+            # Allow a separate judge model to be named in YAML config
+            model = dspy.LM(model)
+        self.model = model
+
+        self.criteria = criteria or DEFAULT_JUDGE_CRITERIA
+        if isinstance(input_fields, str):
+            input_fields = [input_fields]
+        self.input_fields = list(input_fields) if input_fields else None
+        self.output_field = output_field
+        self.reference_field = reference_field
+        self.use_reference = use_reference
+
+        if len(score_range) != 2 or score_range[0] >= score_range[1]:
+            raise ValueError(f"Invalid score_range {score_range!r}: need (min, max)")
+        if len(normalize_to) != 2:
+            raise ValueError(f"Invalid normalize_to {normalize_to!r}: need (min, max)")
+        self.score_range = (float(score_range[0]), float(score_range[1]))
+        self.normalize_to = (float(normalize_to[0]), float(normalize_to[1]))
+
+        module = dspy.ChainOfThought if use_chain_of_thought else dspy.Predict
+        self._judge = module(_LLMJudgeSignature)
+        self._judge_with_reference = module(_LLMJudgeWithReferenceSignature)
+
+    @staticmethod
+    def _get_field(obj: Any, key: str) -> Any:
+        """Return ``obj[key]`` or ``obj.key``, or None when it is missing."""
+        if obj is None:
+            return None
+        if isinstance(obj, dict):
+            return obj.get(key)
+        outputs = getattr(obj, "outputs", None)
+        if isinstance(outputs, dict) and outputs.get(key) is not None:
+            return outputs[key]
+        try:
+            return getattr(obj, key)
+        except AttributeError:
+            return None
+
+    def _task_input(self, gold: Any) -> str:
+        keys = self.input_fields
+        if keys is None:
+            input_keys = getattr(gold, "_input_keys", None)
+            keys = sorted(input_keys) if input_keys else ["question"]
+        values = [(k, self._get_field(gold, k)) for k in keys]
+        values = [(k, v) for k, v in values if v is not None]
+        if not values:
+            return "" if gold is None or isinstance(gold, dict) else str(gold)
+        if len(values) == 1:
+            return str(values[0][1])
+        return "\n\n".join(f"{k}: {v}" for k, v in values)
+
+    def _response(self, pred: Any) -> str:
+        if isinstance(pred, str):
+            return pred
+        value = self._get_field(pred, self.output_field)
+        if value is None:
+            value = extract_value(pred, self.output_field, "")
+        return str(value)
+
+    def _criteria_text(self) -> str:
+        low, high = (f"{v:g}" for v in self.score_range)
+        return (
+            f"{self.criteria.strip()}\n\n"
+            f"Scoring scale: {low} (worst) to {high} (best). "
+            f"Respond with a single number between {low} and {high}."
+        )
+
+    def parse_score(self, raw: Any) -> Optional[float]:
+        """Extract the first number from the judge output, clamped to score_range."""
+        if isinstance(raw, (int, float)):
+            score = float(raw)
+        else:
+            match = re.search(r"-?\d+(?:\.\d+)?", str(raw))
+            if not match:
+                return None
+            score = float(match.group())
+        low, high = self.score_range
+        return max(low, min(high, score))
+
+    def normalize_score(self, score: float) -> float:
+        """Map a score from score_range onto normalize_to."""
+        low, high = self.score_range
+        norm_low, norm_high = self.normalize_to
+        return norm_low + (score - low) / (high - low) * (norm_high - norm_low)
+
+    def __call__(self, gold: Any, pred: Any, trace: bool = False, **kwargs) -> float:
+        inputs = {
+            "task_input": self._task_input(gold),
+            "response": self._response(pred),
+            "criteria": self._criteria_text(),
+        }
+        reference = (
+            self._get_field(gold, self.reference_field) if self.use_reference else None
+        )
+        judge = self._judge
+        if reference is not None and str(reference).strip():
+            inputs["reference"] = str(reference)
+            judge = self._judge_with_reference
+
+        try:
+            if self.model is not None:
+                with dspy.context(lm=self.model):
+                    result = judge(**inputs)
+            else:
+                result = judge(**inputs)
+        except Exception as e:
+            logging.warning(f"LLM judge call failed: {e}")
+            return self.normalize_to[0]
+
+        score = self.parse_score(getattr(result, "score", None))
+        if score is None:
+            logging.warning(f"Could not parse a score from judge output: {result!r}")
+            return self.normalize_to[0]
+
+        final = self.normalize_score(score)
+        if trace:
+            logging.debug(
+                f"LLM judge raw score {score}, normalized {final}, "
+                f"reasoning: {getattr(result, 'reasoning', '')}"
+            )
+        return final
+
+
 class ExactMatchMetric(MetricBase):
     """
     Evaluates predictions by checking for exact string matches.

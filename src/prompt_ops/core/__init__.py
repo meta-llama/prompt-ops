@@ -15,7 +15,7 @@ from .evaluation import (
     StatisticalResults,
     create_evaluator,
 )
-from .metrics import ExactMatchMetric, MetricBase
+from .metrics import ExactMatchMetric, LLMJudgeMetric, MetricBase
 from .migrator import PromptMigrator
 from .prompt_strategies import BaseStrategy, BasicOptimizationStrategy
 
@@ -25,6 +25,7 @@ __all__ = [
     "BasicOptimizationStrategy",
     "MetricBase",
     "ExactMatchMetric",
+    "LLMJudgeMetric",
     "Evaluator",
     "StatisticalEvaluator",
     "StatisticalResults",

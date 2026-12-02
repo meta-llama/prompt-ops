@@ -120,6 +120,7 @@ def echo_flush(message, err=False):
 from prompt_ops.core.datasets import DatasetAdapter, load_dataset
 from prompt_ops.core.metrics import (
     DSPyMetricAdapter,
+    LLMJudgeMetric,
     MetricBase,
     StandardJSONMetric,
 )
@@ -722,6 +723,7 @@ def get_metric(config, model):
     METRIC_CLASS_MAP = {
         "similarity": "prompt_ops.core.metrics.DSPyMetricAdapter",
         "standard_json": "prompt_ops.core.metrics.StandardJSONMetric",
+        "llm_judge": "prompt_ops.core.metrics.LLMJudgeMetric",
     }
 
     metric_config = config.get("metric", {})
@@ -770,6 +772,10 @@ def get_metric(config, model):
             if metric_class == DSPyMetricAdapter:
                 # DSPyMetricAdapter requires the model parameter
                 return metric_class(model=model, **metric_params)
+            elif metric_class == LLMJudgeMetric:
+                # Default the judge to the configured model unless one is given
+                metric_params.setdefault("model", model)
+                return metric_class(**metric_params)
             else:
                 return metric_class(**metric_params)
         except Exception as e:
