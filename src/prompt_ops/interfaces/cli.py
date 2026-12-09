@@ -509,8 +509,11 @@ def get_models_from_config(config_dict, override_model_name=None, api_key=None):
     model_config = config_dict.get("model", {})
 
     # Check optimization strategy to determine appropriate adapter type
-    optimization_config = config_dict.get("optimization", {})
-    strategy_type = optimization_config.get("strategy", "").lower()
+    optimization_config = config_dict.get("optimization") or {}
+    strategy_raw = optimization_config.get("strategy")
+    strategy_type = (
+        strategy_raw.strip().lower() if isinstance(strategy_raw, str) else ""
+    )
 
     # Strategy-aware adapter selection
     if strategy_type == "pdo":
@@ -629,8 +632,14 @@ def get_strategy(
     # Extract just the model name without provider path
     model_name = model_name_with_path.split("/")[-1]
 
-    # Check if strategy is specified in config
-    strategy_type = strategy_config.get("strategy")
+    # Check if strategy is specified in config (support legacy 'type' fallback)
+    strategy_config = strategy_config or {}
+    strategy_raw = strategy_config.get("strategy") or strategy_config.get("type")
+    strategy_type = (
+        strategy_raw.strip()
+        if isinstance(strategy_raw, str) and strategy_raw.strip()
+        else None
+    )
 
     # If strategy type is specified in config, use it
     if strategy_type:
